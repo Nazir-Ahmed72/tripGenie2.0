@@ -1,16 +1,25 @@
 pipeline {
     agent any
 
-    triggers { githubPush() }
+    triggers { githubPush() }          // fired by the GitHub webhook
 
     environment {
         COMPOSE_FILE = 'docker-compose.jenkins.yml'
+        APP_NETWORK  = 'tripgenie-ci_default'   // compose project "tripgenie-ci" + "_default"
+        TESTS_REPO   = 'https://github.com/Nazir-Ahmed72/tripgenie-selenium-tests.git'
+        TEST_IMAGE   = 'tripgenie-selenium-tests:latest'
     }
 
     stages {
-        stage('Checkout') {
+        stage('Checkout App') {
             steps {
                 git branch: 'main', url: 'https://github.com/Nazir-Ahmed72/tripGenie2.0.git'
+                script {
+                    // Email of the person who made the push (from the commit, not hard-coded)
+                    env.COMMIT_EMAIL = sh(script: 'git log -1 --pretty=format:%ae', returnStdout: true).trim()
+                    env.COMMIT_AUTHOR = sh(script: 'git log -1 --pretty=format:%an', returnStdout: true).trim()
+                    echo "Triggered by: ${env.COMMIT_AUTHOR} <${env.COMMIT_EMAIL}>"
+                }
             }
         }
 
@@ -51,22 +60,68 @@ pipeline {
                 '''
             }
         }
+
+        stage('Checkout Tests') {
+            steps {
+                dir('selenium-tests') {
+                    git branch: 'main', url: "${TESTS_REPO}"
+                }
+            }
+        }
+
+        stage('Build Test Image') {
+            steps {
+                sh 'docker build -t $TEST_IMAGE selenium-tests'
+            }
+        }
+
+        stage('Run Selenium Tests (Docker, headless Chrome)') {
+            steps {
+                sh 'rm -rf test-results && mkdir -p test-results'
+                script {
+                    // Run tests in a container on the same Docker network as the app
+                    def rc = sh(returnStatus: true, script: '''
+                        docker run --rm \
+                          --network $APP_NETWORK \
+                          --shm-size=2g \
+                          -u $(id -u):$(id -g) \
+                          -e BASE_URL=http://ci-frontend \
+                          -v "$WORKSPACE/test-results:/tests/test-results" \
+                          $TEST_IMAGE
+                    ''')
+                    echo "pytest exit code: ${rc}"
+                }
+            }
+            post {
+                always {
+                    script {
+                        def r = junit allowEmptyResults: true, testResults: 'test-results/results.xml'
+                        env.TEST_SUMMARY = "Total: ${r.totalCount}, Passed: ${r.passCount}, Failed: ${r.failCount}, Skipped: ${r.skipCount}"
+                    }
+                }
+            }
+        }
     }
 
     post {
         always {
-            script {
-                env.COMMIT_EMAIL = sh(script: 'git log -1 --pretty=%ae || true', returnStdout: true).trim()
-            }
             emailext(
                 to: "${env.COMMIT_EMAIL}",
-                recipientProviders: [developers()],
-                subject: "TripGenie build #${env.BUILD_NUMBER}: ${currentBuild.currentResult}",
-                body: """Build result: ${currentBuild.currentResult}
-Job: ${env.JOB_NAME} #${env.BUILD_NUMBER}
-Pushed by: ${env.COMMIT_EMAIL}
-App: http://51.21.23.233:4000
-Console: ${env.BUILD_URL}console""",
+                subject: "TripGenie build #${env.BUILD_NUMBER} - ${currentBuild.currentResult} - Selenium test results",
+                body: """Hello ${env.COMMIT_AUTHOR},
+
+Your push to TripGenie triggered Jenkins build #${env.BUILD_NUMBER}.
+
+Build result : ${currentBuild.currentResult}
+Test results : ${env.TEST_SUMMARY ?: 'Tests did not run'}
+
+App URL      : http://51.21.23.233:4000
+Test report  : ${env.BUILD_URL}testReport/
+Console      : ${env.BUILD_URL}console
+
+The JUnit XML report is attached.
+""",
+                attachmentsPattern: 'test-results/results.xml',
                 attachLog: true
             )
         }
