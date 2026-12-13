@@ -8,6 +8,8 @@ AVIATIONSTACK_API_KEY = os.getenv("AVIATIONSTACK_API_KEY")
 BASE_URL = "http://api.aviationstack.com/v1"
 
 
+
+
 def get_real_time_flights(limit=10):
     url = f"{BASE_URL}/flights"
     params = {
