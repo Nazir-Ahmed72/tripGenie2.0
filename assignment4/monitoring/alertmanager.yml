@@ -17,7 +17,7 @@ route:
 receivers:
   - name: 'gmail-alerts'
     email_configs:
-      - to: '786nazir683154ahmed@gmail.com'
+      - to: 'qasimalik@gmail.com'
         send_resolved: true
         headers:
           Subject: '[{{ .Status | toUpper }}] FA23-BDS-032 - {{ .GroupLabels.alertname }}'
