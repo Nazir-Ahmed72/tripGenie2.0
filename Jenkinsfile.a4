@@ -1,0 +1,177 @@
+pipeline {
+
+    agent any
+
+    triggers {
+        githubPush()
+    }
+
+    options {
+        disableConcurrentBuilds()
+        skipDefaultCheckout(true)
+        buildDiscarder(logRotator(numToKeepStr: '10'))
+        timeout(time: 7, unit: 'MINUTES')
+    }
+
+    environment {
+        DOCKER_IMAGE = 'nazirahmed72/tripgenie-web-4'
+        KUBECONFIG = '/var/lib/jenkins/.kube/tripgenie'
+        NAMESPACE = 'tripgenie'
+        DEPLOYMENT = 'web-deployment'
+        CONTAINER = 'web'
+        APP_URL = 'http://172.31.38.187:30080/'
+        KUBECTL = '/usr/local/bin/kubectl'
+    }
+
+    stages {
+
+        stage('Checkout GitHub Repository') {
+            steps {
+                checkout scm
+
+                script {
+                    env.COMMIT_ID = sh(
+                        script: 'git rev-parse --short=12 HEAD',
+                        returnStdout: true
+                    ).trim()
+
+                    env.IMAGE_TAG = "${env.COMMIT_ID}-${env.BUILD_NUMBER}"
+
+                    env.FULL_IMAGE = "${env.DOCKER_IMAGE}:${env.IMAGE_TAG}"
+                }
+
+                sh '''
+                    echo "Repository checked out successfully"
+                    git log -1 --oneline
+                '''
+            }
+        }
+
+        stage('Validate Response Delay') {
+            steps {
+                sh '''
+                    set -eu
+
+                    test -f RESPONSE_DELAY
+
+                    DELAY=$(tr -d '[:space:]' < RESPONSE_DELAY)
+
+                    echo "Response delay: $DELAY seconds"
+
+                    echo "$DELAY" | grep -Eq '^[0-5]$' || {
+                        echo "Invalid RESPONSE_DELAY"
+                        exit 1
+                    }
+                '''
+            }
+        }
+
+        stage('Build Docker Image') {
+            steps {
+                sh '''
+                    set -eu
+
+                    echo "Building image: $FULL_IMAGE"
+
+                    docker build \
+                      -t "$FULL_IMAGE" \
+                      -f assignment4/docker/Dockerfile.web \
+                      .
+                '''
+            }
+        }
+
+        stage('Push to Docker Hub') {
+            steps {
+                withCredentials([
+                    usernamePassword(
+                        credentialsId: 'dockerhub-credentials',
+                        usernameVariable: 'DOCKER_USER',
+                        passwordVariable: 'DOCKER_TOKEN'
+                    )
+                ]) {
+                    sh '''
+                        set -eu
+                        set +x
+
+                        export DOCKER_CONFIG=$(mktemp -d)
+
+                        trap 'rm -rf "$DOCKER_CONFIG"' EXIT
+
+                        printf '%s' "$DOCKER_TOKEN" |
+                        docker login \
+                          --username "$DOCKER_USER" \
+                          --password-stdin
+
+                        docker push "$FULL_IMAGE"
+                    '''
+                }
+            }
+        }
+
+        stage('Deploy to Kubernetes') {
+            steps {
+                sh '''
+                    set -eu
+
+                    echo "Deploying $FULL_IMAGE"
+
+                    "$KUBECTL" --kubeconfig="$KUBECONFIG" \
+                      -n "$NAMESPACE" \
+                      set image deployment/"$DEPLOYMENT" \
+                      "$CONTAINER=$FULL_IMAGE"
+                '''
+            }
+        }
+
+        stage('Verify Rolling Update') {
+            steps {
+                sh '''
+                    set -eu
+
+                    "$KUBECTL" --kubeconfig="$KUBECONFIG" \
+                      -n "$NAMESPACE" \
+                      rollout status deployment/"$DEPLOYMENT" \
+                      --timeout=180s
+
+                    "$KUBECTL" --kubeconfig="$KUBECONFIG" \
+                      -n "$NAMESPACE" \
+                      get deployment "$DEPLOYMENT"
+                '''
+            }
+        }
+
+        stage('Application Health Check') {
+            steps {
+                sh '''
+                    set -eu
+
+                    echo "Checking TripGenie application"
+
+                    curl -fsS \
+                      --retry 3 \
+                      --max-time 15 \
+                      -o /dev/null \
+                      -w 'HTTP Status: %{http_code}\\nResponse Time: %{time_total} seconds\\n' \
+                      "$APP_URL"
+
+                    echo "Application is accessible"
+                '''
+            }
+        }
+    }
+
+    post {
+        success {
+            echo 'TripGenie deployment successful!'
+            echo "Deployed image: ${env.FULL_IMAGE}"
+            echo 'Application: http://13.51.11.14:30080'
+            echo 'Prometheus: http://13.51.11.14:9090'
+            echo 'Grafana: http://13.51.11.14:3000'
+        }
+
+        failure {
+            echo 'Deployment failed. Check Jenkins console output.'
+        }
+    }
+}

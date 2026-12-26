@@ -1,0 +1,48 @@
+groups:
+  - name: webapp-alerts
+    rules:
+
+      - alert: NodeDown
+        expr: up{job="node-exporter"} == 0
+        for: 1m
+        labels:
+          severity: critical
+          registration: FA23-BDS-032
+        annotations:
+          summary: "Node Down - {{ $labels.node }}"
+          description: "Node {{ $labels.instance }} has been unreachable for 1 minute."
+
+      - alert: HighCPUUsage
+        expr: |
+          100 * (
+            1 - avg by (instance, node) (
+              rate(node_cpu_seconds_total{job="node-exporter",mode="idle"}[1m])
+            )
+          ) > 80
+        for: 2m
+        labels:
+          severity: warning
+          registration: FA23-BDS-032
+        annotations:
+          summary: "High CPU Usage - {{ $labels.node }}"
+          description: "CPU usage has exceeded 80% for 2 minutes. Current usage is {{ $value }}%."
+
+      - alert: DatabaseDown
+        expr: probe_success{job="database-tcp"} == 0
+        for: 1m
+        labels:
+          severity: critical
+          registration: FA23-BDS-032
+        annotations:
+          summary: "PostgreSQL Database Down"
+          description: "Database has been unreachable for 1 minute."
+
+      - alert: HighPageResponseTime
+        expr: probe_duration_seconds{job="webapp-http"} > 1
+        for: 2m
+        labels:
+          severity: critical
+          registration: FA23-BDS-032
+        annotations:
+          summary: "High Page Response Time - TripGenie"
+          description: "FA23-BDS-032: Homepage response time has exceeded 1 second for 2 minutes. Current response time is {{ $value }} seconds."

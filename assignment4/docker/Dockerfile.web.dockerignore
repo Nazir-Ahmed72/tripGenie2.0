@@ -1,0 +1,11 @@
+**
+!frontend/
+!frontend/**
+frontend/node_modules
+frontend/build
+!assignment4/
+!assignment4/docker/
+!assignment4/docker/nginx.conf
+!RESPONSE_DELAY
+**/.env*
+**/*.pem
